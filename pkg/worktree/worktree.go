@@ -318,7 +318,9 @@ func parsePRRef(ref string) (int, error) {
 // Status inspects the worktree and reports whether it holds uncommitted
 // changes, untracked files, or commits added since creation.
 func (wt *Worktree) Status(ctx context.Context) (Status, error) {
-	out, err := gitOutput(ctx, wt.Dir, "status", "--porcelain")
+	// Explicit, because the user's git settings can hide new files and submodule
+	// edits. Unlike --untracked-files, -c also applies inside submodules.
+	out, err := gitOutput(ctx, wt.Dir, "-c", "status.showUntrackedFiles=normal", "status", "--porcelain", "--ignore-submodules=none")
 	if err != nil {
 		return Status{}, fmt.Errorf("inspecting worktree: %w", err)
 	}

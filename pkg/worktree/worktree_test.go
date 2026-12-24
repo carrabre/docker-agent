@@ -243,6 +243,56 @@ func TestStatusDetectsUntracked(t *testing.T) {
 	assert.False(t, st.NewCommits)
 }
 
+// TestStatusDetectsUntrackedHiddenByConfig checks that the user's git settings
+// cannot make a worktree with new files look clean, and so be removed.
+func TestStatusDetectsUntrackedHiddenByConfig(t *testing.T) {
+	t.Parallel()
+	dir := bootstrapRepo(t)
+	runGit(t, dir, "config", "status.showUntrackedFiles", "no")
+
+	wt, err := Create(t.Context(), dir, "hidden-untracked", WithRoot(t.TempDir()))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "new.txt"), []byte("x"), 0o644))
+
+	st, err := wt.Status(t.Context())
+	require.NoError(t, err)
+	assert.True(t, st.IsDirty())
+	assert.True(t, st.Untracked)
+}
+
+// TestStatusDetectsSubmoduleEditsHiddenByConfig covers the same loss for edits
+// inside a submodule whose changes the user's git settings ignore.
+func TestStatusDetectsSubmoduleEditsHiddenByConfig(t *testing.T) {
+	t.Parallel()
+	dir := bootstrapRepo(t)
+	sub := bootstrapRepo(t)
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "lib.txt"), []byte("v1"), 0o644))
+	runGit(t, sub, "add", "lib.txt")
+	runGit(t, sub, "commit", "-m", "lib")
+	runGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", sub, "sub")
+	runGit(t, dir, "commit", "-m", "add submodule")
+	runGit(t, dir, "config", "submodule.sub.ignore", "all")
+
+	wt, err := Create(t.Context(), dir, "hidden-submodule", WithRoot(t.TempDir()))
+	require.NoError(t, err)
+	runGit(t, wt.Dir, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+	st, err := wt.Status(t.Context())
+	require.NoError(t, err)
+	require.False(t, st.IsDirty())
+
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "sub", "lib.txt"), []byte("v2"), 0o644))
+	st, err = wt.Status(t.Context())
+	require.NoError(t, err)
+	assert.True(t, st.IsDirty())
+
+	runGit(t, filepath.Join(wt.Dir, "sub"), "checkout", "--", "lib.txt")
+	runGit(t, filepath.Join(wt.Dir, "sub"), "config", "status.showUntrackedFiles", "no")
+	require.NoError(t, os.WriteFile(filepath.Join(wt.Dir, "sub", "new.txt"), []byte("x"), 0o644))
+	st, err = wt.Status(t.Context())
+	require.NoError(t, err)
+	assert.True(t, st.IsDirty(), "new file in the submodule")
+}
+
 func TestStatusDetectsModified(t *testing.T) {
 	t.Parallel()
 	dir := bootstrapRepo(t)

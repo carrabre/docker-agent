@@ -574,6 +574,8 @@ $ docker agent share pull docker.io/username/my-agent:latest --key file://~/.ssh
 | `--key`     | both       | Key (inline, or `file://<path>`) used to sign/encrypt the agent on push, or verify it on pull     |
 | `--encrypt` | `push`     | Also embed an encrypted copy of the agent in the manifest annotations (needs `--key`)             |
 
+`share pull` saves the agent in the current directory. The file is named after the reference, with `/`, `:` and `@` replaced by `_`: `myorg/agent:v1` is saved to `myorg_agent_v1.yaml`. Pulling again updates the file. If you edited it, the pull fails and keeps your version. Use `--force` to overwrite it.
+
 Signing records a DSSE envelope over an in-toto Statement v1 in the `io.docker.agent.attestation` annotation, so the attestation interoperates with cosign and in-toto tooling. On pull, the attested reference is checked against the one requested — a signed artifact copied to another repository or tag is rejected — and the verified metadata is printed:
 
 ```console

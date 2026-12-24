@@ -1,18 +1,19 @@
 package root
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/docker/docker-agent/pkg/cli"
 	"github.com/docker/docker-agent/pkg/content"
 	"github.com/docker/docker-agent/pkg/protect"
+	"github.com/docker/docker-agent/pkg/reference"
 	"github.com/docker/docker-agent/pkg/remote"
 	"github.com/docker/docker-agent/pkg/telemetry"
 )
@@ -65,11 +66,6 @@ func (f *pullFlags) runPullCommand(cmd *cobra.Command, args []string) (commandEr
 
 	out.Println("Pulling agent", registryRef)
 
-	_, err = remote.Pull(ctx, registryRef, f.force)
-	if err != nil {
-		return fmt.Errorf("failed to pull artifact: %w", err)
-	}
-
 	store, err := content.NewStore()
 	if err != nil {
 		return fmt.Errorf("failed to open content store: %w", err)
@@ -77,6 +73,18 @@ func (f *pullFlags) runPullCommand(cmd *cobra.Command, args []string) (commandEr
 	storeKey, err := remote.FullyQualifiedReference(registryRef)
 	if err != nil {
 		return fmt.Errorf("failed to normalize registry reference: %w", err)
+	}
+
+	// Read before remote.Pull replaces it: an existing file that matches the
+	// last known version has no local edits to lose.
+	var known []string
+	if previous, err := store.GetArtifact(storeKey); err == nil {
+		known = append(known, previous)
+	}
+
+	_, err = remote.Pull(ctx, registryRef, f.force)
+	if err != nil {
+		return fmt.Errorf("failed to pull artifact: %w", err)
 	}
 	yamlFile, err := store.GetArtifact(storeKey)
 	if err != nil {
@@ -102,8 +110,14 @@ func (f *pullFlags) runPullCommand(cmd *cobra.Command, args []string) (commandEr
 		printAttestation(out, verified.Statement)
 	}
 
-	agentName := strings.ReplaceAll(registryRef, "/", "_")
-	fileName := agentName + ".yaml"
+	// OciRefToFilename keeps an existing .yaml suffix: always add one, so that
+	// "agent" and "agent.yaml" do not share a file.
+	fileName := reference.OciRefToFilename(registryRef + ".yaml")
+	if !f.force {
+		if err := checkNoLocalEdits(fileName, append(known, yamlFile)); err != nil {
+			return err
+		}
+	}
 
 	if err := os.WriteFile(fileName, []byte(yamlFile), 0o644); err != nil { //nolint:gosec // pulled agent yaml is meant to be readable
 		return err
@@ -111,6 +125,22 @@ func (f *pullFlags) runPullCommand(cmd *cobra.Command, args []string) (commandEr
 
 	out.Printf("Agent saved to %s\n", fileName)
 
+	return nil
+}
+
+// checkNoLocalEdits fails if fileName exists and matches none of the known
+// versions of the agent.
+func checkNoLocalEdits(fileName string, known []string) error {
+	local, err := os.ReadFile(fileName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(known, string(local)) {
+		return fmt.Errorf("%s already exists with different content, use --force to overwrite it", fileName)
+	}
 	return nil
 }
 

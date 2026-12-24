@@ -896,6 +896,10 @@ func (f *runExecFlags) cleanupWorktree(ctx context.Context, out *cli.Printer, wt
 		out.Println("Failed to remove git worktree " + wt.Dir + ": " + err.Error())
 		return
 	}
+	if wt.BranchExisted {
+		out.Println("Removed git worktree " + wt.Dir + ". Kept branch " + wt.Branch + ", which existed before this run.")
+		return
+	}
 	out.Println("Removed git worktree " + wt.Dir + " (branch " + wt.Branch + ").")
 }
 
@@ -910,14 +914,25 @@ func promptRemoveDirtyWorktree(ctx context.Context, out *cli.Printer, wt *worktr
 	if st.Untracked {
 		held = append(held, "untracked files")
 	}
-	if st.NewCommits {
+	discarded := "any uncommitted work"
+	switch {
+	case st.LooseCommits:
+		held = append(held, "new commits that are on no branch")
+		discarded += " and the commits that are on no branch"
+	case st.NewCommits:
 		held = append(held, "new commits")
 	}
 
 	out.Println("\nThe git worktree " + wt.Dir + " (branch " + wt.Branch + ") still has " + strings.Join(held, ", ") + ".")
-	out.Println("  y: delete the worktree, its branch, and all of this work")
-	out.Println("  N: keep them so you can return later")
-	out.Print("Delete this worktree and discard the work? (y/N) ")
+	if wt.BranchExisted {
+		out.Println("  y: delete the worktree, with " + discarded + "; branch " + wt.Branch + " existed before this run and keeps its commits")
+		out.Println("  N: keep them so you can return later")
+		out.Print("Delete this worktree? (y/N) ")
+	} else {
+		out.Println("  y: delete the worktree, its branch, and all of this work")
+		out.Println("  N: keep them so you can return later")
+		out.Print("Delete this worktree and discard the work? (y/N) ")
+	}
 
 	response, err := input.ReadLine(ctx, os.Stdin)
 	if err != nil {

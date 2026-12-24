@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +68,9 @@ type Worktree struct {
 	Dir string
 	// Branch is the branch checked out in the worktree.
 	Branch string
+	// BranchExisted is true unless Branch was created for the worktree.
+	// [Worktree.Remove] then keeps it.
+	BranchExisted bool
 	// Name is the worktree's name (the part after the "worktree-" branch prefix).
 	Name string
 	// SourceDir is the root of the repository the worktree was branched
@@ -91,6 +95,10 @@ type Status struct {
 	// NewCommits is true when commits were added since the worktree was
 	// created (HEAD moved away from [Worktree.BaseCommit]).
 	NewCommits bool
+	// LooseCommits is true when some of those commits are on no branch, tag or
+	// remote, as happens on a detached HEAD: removing the worktree loses them
+	// even if its branch is kept.
+	LooseCommits bool
 }
 
 // IsDirty reports whether the worktree holds any work (uncommitted changes,
@@ -251,6 +259,12 @@ func CreatePR(ctx context.Context, dir, ref string, opts ...CreateOption) (*Work
 		return nil, fmt.Errorf("%w: worktree %q already exists at %s", ErrInvalidName, name, dest)
 	}
 
+	// Only gh knows which local branch it will use, so list them all up front.
+	branchesBefore, err := gitOutput(ctx, root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return nil, fmt.Errorf("listing local branches: %w", err)
+	}
+
 	// Create the worktree first (detached at HEAD), then let gh check out the
 	// PR head into it. gh resolves the PR's head branch, adds a fork remote
 	// when needed, and sets upstream tracking so pushes return to the PR.
@@ -280,8 +294,17 @@ func CreatePR(ctx context.Context, dir, ref string, opts ...CreateOption) (*Work
 	}
 
 	wt := &Worktree{Dir: dest, Branch: branch, Name: name, SourceDir: root}
+	// On a case-insensitive file system, git opens "Fix" when asked for "fix".
+	wt.BranchExisted = slices.ContainsFunc(strings.Split(branchesBefore, "\n"), func(b string) bool {
+		return strings.EqualFold(b, branch)
+	})
 	if head, err := gitOutput(ctx, dest, "rev-parse", "HEAD"); err == nil {
 		wt.BaseCommit = head
+	}
+	// gh creates a branch at the commit it has just fetched. At any other commit,
+	// the branch appeared after the listing and holds someone's work.
+	if fetched, err := gitOutput(ctx, dest, "rev-parse", "--verify", "FETCH_HEAD"); err != nil || fetched != wt.BaseCommit {
+		wt.BranchExisted = true
 	}
 	wt.Warnings = copyIncludedFiles(ctx, root, dir, dest)
 	return wt, nil
@@ -343,17 +366,28 @@ func (wt *Worktree) Status(ctx context.Context) (Status, error) {
 	if head, err := gitOutput(ctx, wt.Dir, "rev-parse", "HEAD"); err == nil {
 		st.NewCommits = head != wt.BaseCommit
 	}
+	if st.NewCommits {
+		loose, err := gitOutput(ctx, wt.Dir, "rev-list", "--max-count=1", "HEAD", "--not", "--branches", "--tags", "--remotes")
+		if err != nil {
+			return Status{}, fmt.Errorf("inspecting worktree commits: %w", err)
+		}
+		st.LooseCommits = loose != ""
+	}
 
 	return st, nil
 }
 
 // Remove deletes the worktree's directory and its branch, discarding any
-// uncommitted changes, untracked files, and commits. Callers decide when
+// uncommitted changes, untracked files, and commits. A branch that existed
+// before the worktree is kept, with its commits. Callers decide when
 // removal is appropriate (e.g. only for worktrees they created, never
 // pre-existing ones).
 func (wt *Worktree) Remove(ctx context.Context) error {
 	if err := git(ctx, wt.SourceDir, "worktree", "remove", "--force", wt.Dir); err != nil {
 		return fmt.Errorf("removing git worktree: %w", err)
+	}
+	if wt.BranchExisted {
+		return nil
 	}
 	// The branch can only be deleted once the worktree no longer occupies it;
 	// -D discards unmerged commits, which is the intended "remove and forget".

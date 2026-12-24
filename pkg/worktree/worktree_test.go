@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -328,6 +329,26 @@ func TestStatusDetectsNewCommits(t *testing.T) {
 	assert.False(t, st.Untracked)
 }
 
+func TestStatusDetectsLooseCommits(t *testing.T) {
+	t.Parallel()
+	dir := bootstrapRepo(t)
+	wt, err := Create(t.Context(), dir, "loose", WithRoot(t.TempDir()))
+	require.NoError(t, err)
+
+	runGit(t, wt.Dir, "commit", "--allow-empty", "-m", "on the branch")
+	st, err := wt.Status(t.Context())
+	require.NoError(t, err)
+	assert.True(t, st.NewCommits)
+	assert.False(t, st.LooseCommits)
+
+	runGit(t, wt.Dir, "checkout", "--detach")
+	runGit(t, wt.Dir, "commit", "--allow-empty", "-m", "on no branch")
+	st, err = wt.Status(t.Context())
+	require.NoError(t, err)
+	assert.True(t, st.NewCommits)
+	assert.True(t, st.LooseCommits)
+}
+
 func TestRemove(t *testing.T) {
 	t.Parallel()
 	dir := bootstrapRepo(t)
@@ -483,6 +504,75 @@ func TestCreatePRValidatesRefBeforeGit(t *testing.T) {
 	t.Parallel()
 	_, err := CreatePR(t.Context(), t.TempDir(), "not-a-pr")
 	assert.ErrorIs(t, err, ErrInvalidPRRef)
+}
+
+// fakeGH puts a gh on PATH that runs script in the new worktree instead of
+// contacting GitHub.
+func fakeGH(t *testing.T, script string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+script+"\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestRemovePRDeletesBranchCreatedByCheckout(t *testing.T) {
+	dir := bootstrapRepo(t)
+	// Like gh, which fetches the pull request before it creates the branch.
+	fakeGH(t, "git fetch --quiet '"+dir+"' HEAD && git checkout -b pr-test FETCH_HEAD")
+
+	wt, err := CreatePR(t.Context(), dir, "123", WithRoot(t.TempDir()))
+	require.NoError(t, err)
+	require.NoError(t, wt.Remove(t.Context()))
+
+	assert.NoDirExists(t, wt.Dir)
+	assert.Empty(t, gitOut(t, dir, "branch", "--list", "pr-test"))
+}
+
+// TestRemovePRKeepsExistingBranch checks that a branch the user already had
+// survives with its commits, even though the worktree counts as clean.
+func TestRemovePRKeepsExistingBranch(t *testing.T) {
+	for _, existing := range []string{"pr-test", "PR-Test"} {
+		t.Run(existing, func(t *testing.T) {
+			dir := bootstrapRepo(t)
+			runGit(t, dir, "checkout", "-b", existing)
+			runGit(t, dir, "commit", "--allow-empty", "-m", "user work")
+			tip := gitOut(t, dir, "rev-parse", "HEAD")
+			runGit(t, dir, "checkout", "-")
+			if exec.CommandContext(t.Context(), "git", "-C", dir, "show-ref", "--verify", "--quiet", "refs/heads/pr-test").Run() != nil {
+				t.Skip("branch names are case-sensitive here")
+			}
+			// At the fetched commit, only the listing tells that the branch is not new.
+			fakeGH(t, "git fetch --quiet '"+dir+"' refs/heads/"+existing+" && git checkout pr-test")
+
+			wt, err := CreatePR(t.Context(), dir, "123", WithRoot(t.TempDir()))
+			require.NoError(t, err)
+			require.Equal(t, tip, gitOut(t, wt.Dir, "rev-parse", "HEAD"))
+			st, err := wt.Status(t.Context())
+			require.NoError(t, err)
+			require.False(t, st.IsDirty())
+
+			require.NoError(t, wt.Remove(t.Context()))
+			assert.NoDirExists(t, wt.Dir)
+			assert.Equal(t, tip, gitOut(t, dir, "for-each-ref", "--format=%(objectname)", "refs/heads/"+existing))
+		})
+	}
+}
+
+// TestRemovePRKeepsBranchCreatedMeanwhile checks that a branch which another
+// process creates after the listing survives with its unpushed commit.
+func TestRemovePRKeepsBranchCreatedMeanwhile(t *testing.T) {
+	dir := bootstrapRepo(t)
+	unpushed := gitOut(t, dir, "commit-tree", "-p", "HEAD", "-m", "unpushed work", "HEAD^{tree}")
+	fakeGH(t, "git branch pr-test "+unpushed+" && git fetch --quiet '"+dir+"' HEAD && git checkout pr-test")
+
+	wt, err := CreatePR(t.Context(), dir, "123", WithRoot(t.TempDir()))
+	require.NoError(t, err)
+	require.NoError(t, wt.Remove(t.Context()))
+
+	assert.Equal(t, unpushed, gitOut(t, dir, "rev-parse", "refs/heads/pr-test"))
 }
 
 // TestCreateWaitsForInflightAdd pins the per-repository serialization of

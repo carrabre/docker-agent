@@ -1,9 +1,13 @@
 package root
 
 import (
+	"bytes"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,6 +57,50 @@ func TestCleanupWorktreeRemovesDirtyOnConfirmation(t *testing.T) {
 	f.cleanupWorktree(t.Context(), discardPrinter(), wt)
 
 	assert.NoDirExists(t, wt.Dir)
+}
+
+// TestCleanupWorktreeKeepsExistingPRBranch verifies that a pull request branch
+// the user already had is neither deleted nor reported as deleted.
+func TestCleanupWorktreeKeepsExistingPRBranch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script")
+	}
+	for _, state := range []string{"clean", "new commit", "commit on no branch"} {
+		t.Run(state, func(t *testing.T) {
+			repo := initTestRepo(t)
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+				require.NoError(t, err, string(out))
+				return strings.TrimSpace(string(out))
+			}
+			git(repo, "branch", "pr-test")
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\ngit fetch --quiet '"+repo+"' pr-test && git checkout pr-test\n"), 0o755))
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			wt, err := worktree.CreatePR(t.Context(), repo, "123", worktree.WithRoot(t.TempDir()))
+			require.NoError(t, err)
+			if state == "commit on no branch" {
+				git(wt.Dir, "checkout", "--detach")
+			}
+			if state != "clean" {
+				git(wt.Dir, "commit", "--allow-empty", "-m", "agent work")
+				setStdin(t, "y\n")
+			}
+			want := git(wt.Dir, "rev-parse", "pr-test")
+
+			var out bytes.Buffer
+			var f runExecFlags
+			f.cleanupWorktree(t.Context(), cli.NewPrinter(&out), wt)
+
+			assert.NoDirExists(t, wt.Dir)
+			assert.Equal(t, want, git(repo, "rev-parse", "refs/heads/pr-test"))
+			assert.Contains(t, out.String(), "Removed git worktree "+wt.Dir+". Kept branch pr-test, which existed before this run.")
+			assert.NotContains(t, out.String(), "its branch, and all of this work")
+			assert.Equal(t, state == "commit on no branch", strings.Contains(out.String(), "any uncommitted work and the commits that are on no branch"))
+		})
+	}
 }
 
 func discardPrinter() *cli.Printer {

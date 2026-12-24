@@ -286,8 +286,9 @@ in-scope PR has an active or non-passing `ci / gate` check on its live `headRefO
   `effective_attempt` for inherited jobs from "Re-run failed jobs"), inspect every
   non-`success`/non-`skipped` dependency and log, and correlate exact failing top-level
   Go test identifiers against open `flaky-test` issues.
-- **Skip the `commits` job** when its `Signatures and DCO sign-off` step failed: its
-  summary already tells the author what to fix.
+- **Skip the `commits` job** only when its log has a `Commits to fix` table: its
+  summary already tells the author what to do. Any other failure of that job is
+  unmatched / inconclusive.
 - **Guardrails:** never convert a PR to draft or add a label for CI failures; distinguish
   known-flaky matches from unmatched/inconclusive failures; keep `<!-- triage-prs:ci-failure head=<head_sha> run=<run_id> attempt=<run_attempt> -->`
   idempotent (follow Section 2's durable pending-comment tracking keyed by

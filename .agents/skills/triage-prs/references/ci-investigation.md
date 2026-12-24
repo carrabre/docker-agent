@@ -118,9 +118,10 @@ Inspect **every** `gate.needs` dependency whose effective conclusion is neither
     `created_at`/`updated_at` falls uniquely inside the selected effective job's
     `started_at`..`completed_at` window (matching `Upload test report` and overlapping
     no other attempt), and failing tests agree with the log when available.
-- **Failed `commits` job:** when its `Signatures and DCO sign-off` step failed, leave it
-  out of the comment, since its job summary already lists the commits and the fix. If it
-  is the only non-passing dependency, take no Rule 6 action.
+- **Failed `commits` job:** when its log has a `Commits to fix` table, leave it out of
+  the comment, since its job summary already lists the commits and the fix. If it is the
+  only non-passing dependency, take no Rule 6 action. Any other failure (checkout, API
+  error, incomplete commit list, stale run) is **unmatched / inconclusive**.
 - **Any other failed `gate.needs` job (non-Go-test jobs, without a fixed allowlist —
   e.g. `lint`, `lint-cops`, `cross-compile`, `typescript`, `licenses`, `image`,
   `changes`, or any newly added blocking job, but not `commits`):** summarize the

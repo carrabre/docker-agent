@@ -28,11 +28,12 @@ commit() {
 # page TOTAL_COUNT, with commits on stdin
 page() {
   jq -cs --argjson total "$1" '
-    {data: {repository: {pullRequest: {baseRefName: "main", commits: {totalCount: $total, nodes: .}}}}}'
+    {data: {repository: {pullRequest: {baseRefName: "main", headRefOid: "head", commits: {totalCount: $total, nodes: .}}}}}'
 }
 
+# check [HEAD_SHA]
 check() {
-  PATH="$TMP/bin:$PATH" GH_MOCK_RESPONSE="$TMP/response" GH_REPO=docker/docker-agent PR_NUMBER=1 \
+  PATH="$TMP/bin:$PATH" GH_MOCK_RESPONSE="$TMP/response" GH_REPO=docker/docker-agent PR_NUMBER=1 HEAD_SHA="${1:-head}" \
     GITHUB_STEP_SUMMARY="$TMP/summary" "$ROOT/scripts/ci-check-commits.sh" > "$TMP/out" 2>&1
 }
 
@@ -44,6 +45,8 @@ signoff=$'\n\nSigned-off-by: Dev <dev@example.com>'
   commit 3333333333 VALID 'chore: refresh' 'github-actions[bot]'
 } | page 3 > "$TMP/response"
 check || fail 'compliant commits must pass'
+if check old; then fail 'a run for another revision must fail'; fi
+grep -q 'stale run' "$TMP/out" || fail 'a stale run must be reported'
 
 {
   { commit 1111111111 VALID "fix: one$signoff"; commit 2222222222 NONE "fix: two$signoff"; } | page 5

@@ -6,6 +6,7 @@ set -euo pipefail
 
 : "${GH_REPO:?GH_REPO is required}"
 : "${PR_NUMBER:?PR_NUMBER is required}"
+: "${HEAD_SHA:?HEAD_SHA is required}"
 
 # shellcheck disable=SC2016 # GraphQL variables
 readonly QUERY='
@@ -13,6 +14,7 @@ readonly QUERY='
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
         baseRefName
+        headRefOid
         commits(first: 100, after: $endCursor) {
           totalCount
           pageInfo { hasNextPage endCursor }
@@ -36,10 +38,13 @@ readonly PROBLEMS='
   def dco_exempt:
     .parents.totalCount > 1 or ((.author.user.login // "") | endswith("[bot]"));
 
-  [.[].data.repository.pullRequest.commits] as $pages
-  | [$pages[].nodes[].commit] as $commits
-  | if ($commits | length) == 0 or ($commits | length) != $pages[0].totalCount
-    then error("incomplete commit list: got \($commits | length) of \($pages[0].totalCount)")
+  [.[].data.repository.pullRequest] as $pages
+  | [$pages[].commits.nodes[].commit] as $commits
+  | $pages[0].commits.totalCount as $total
+  | if any($pages[]; .headRefOid != $head)
+    then error("stale run: the pull request is no longer at \($head)")
+    elif ($commits | length) == 0 or ($commits | length) != $total
+    then error("incomplete commit list: got \($commits | length) of \($total)")
     else $commits[] end
   | [
       (if .signature == null then "not signed"
@@ -53,7 +58,7 @@ readonly PROBLEMS='
 
 pages="$(gh api graphql --paginate -f query="$QUERY" \
   -f owner="${GH_REPO%%/*}" -f name="${GH_REPO#*/}" -F number="$PR_NUMBER")"
-problems="$(jq -rs "$PROBLEMS" <<< "$pages")"
+problems="$(jq -rs --arg head "$HEAD_SHA" "$PROBLEMS" <<< "$pages")"
 
 if [ -z "$problems" ]; then
   echo 'Every commit has a verified signature and a DCO sign-off.'

@@ -165,6 +165,7 @@ agents:
 Rules enforced at config load time:
 
 - The target must be an agent defined in the config (or an external reference)
+- The target cannot be a [harness agent](#harness-backed-sub-agents). The same rule applies to `handoffs`
 - An agent cannot `force_handoff` to itself
 - Chains of `force_handoff` edges must not form a cycle (A → B → A is rejected)
 

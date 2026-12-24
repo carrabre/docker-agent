@@ -26,6 +26,7 @@ import (
 	"github.com/docker/docker-agent/pkg/team"
 	"github.com/docker/docker-agent/pkg/testutil"
 	"github.com/docker/docker-agent/pkg/tools"
+	"github.com/docker/docker-agent/pkg/tools/builtin/handoff"
 )
 
 // harnessBinDir holds shim executables (codex, claude) shared by every
@@ -445,6 +446,44 @@ func TestHarnessAgentTurnUsesEffortOverride(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(args), "--effort\nmax\n")
 	assert.NotContains(t, string(args), "--effort\nlow\n")
+}
+
+// Config validation refuses these handoffs, but not for an agent loaded from an
+// external reference or a team built in code.
+func TestHandoffToHarnessAgentReportsAnError(t *testing.T) {
+	t.Parallel()
+
+	done := newStreamBuilder().AddContent("done").AddStopWithUsage(1, 1).Build()
+	handsOff := newStreamBuilder().AddToolCallWithStop("tc", handoff.ToolNameHandoff, `{"agent":"coder"}`).Build()
+	for _, tt := range []struct {
+		name   string
+		stream *mockStream
+		opts   func(coder *agent.Agent) []agent.Opt
+	}{
+		{name: "force_handoff", stream: done, opts: func(coder *agent.Agent) []agent.Opt {
+			return []agent.Opt{agent.WithForceHandoff(coder)}
+		}},
+		{name: "handoff tool", stream: handsOff, opts: func(coder *agent.Agent) []agent.Opt {
+			return []agent.Opt{agent.WithHandoffs(coder), agent.WithToolSets(handoff.New())}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			coder := agent.New("coder", "", agent.WithHarness(&latest.HarnessConfig{Type: "codex"}))
+			root := agent.New("root", "", append(tt.opts(coder), agent.WithModel(&mockProvider{id: "test/mock-model", stream: tt.stream}))...)
+			rt, err := NewLocalRuntime(t.Context(), team.New(team.WithAgents(root, coder)), WithSessionCompaction(false), WithModelStore(mockModelStore{}))
+			require.NoError(t, err)
+
+			events := collectRuntimeEvents(t, rt, session.New(session.WithUserMessage("go"), session.WithToolsApproved(true)))
+
+			errs := routedErrors(events)
+			require.Len(t, errs, 1)
+			assert.Contains(t, errs[0].Error, `Agent "coder" runs in an external harness`)
+			stopped, ok := events[len(events)-1].(*StreamStoppedEvent)
+			require.True(t, ok, "the stream must end normally, got %T", events[len(events)-1])
+			assert.Equal(t, turnEndReasonError, stopped.Reason)
+		})
+	}
 }
 
 func newHarnessRuntime(t *testing.T, harnessType string) *LocalRuntime {

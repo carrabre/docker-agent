@@ -601,11 +601,17 @@ func (r *LocalRuntime) runStreamLoop(ctx context.Context, sess *session.Session,
 			return
 		}
 		ctx = ar.enter(ctx, a)
-		if rec != nil && a.HasHarness() {
-			// A harness does its work outside the conversation: there
-			// would be no step to take the run up at. This holds for the
-			// agent a run starts with and for any it is handed to.
-			r.emitError(ctx, sess, "", fmt.Sprintf("Agent %q runs in an external harness, which a durable runtime cannot run.", a.Name()), sink)
+		if a.HasHarness() {
+			// Only a run that starts with a harness agent runs it, before
+			// this loop: an agent switched to since has no model to ask.
+			msg := fmt.Sprintf("Agent %q runs in an external harness, which cannot take over a run that another agent started. Delegate to it as a sub-agent instead.", a.Name())
+			if rec != nil {
+				// A harness does its work outside the conversation: there
+				// would be no step to take the run up at. This holds for the
+				// agent a run starts with and for any it is handed to.
+				msg = fmt.Sprintf("Agent %q runs in an external harness, which a durable runtime cannot run.", a.Name())
+			}
+			r.emitError(ctx, sess, "", msg, sink)
 			streamReason = turnEndReasonError
 			return
 		}

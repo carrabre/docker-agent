@@ -53,7 +53,7 @@ The `handoff` tool takes a single parameter:
 | --------- | ------ | -------- | ----------------------------------------------------------------- |
 | `agent`   | string | ✓        | The local name of the agent to hand off the conversation to.      |
 
-Only names listed in the current agent's `handoffs:` field are valid targets.
+Only names listed in the current agent's `handoffs:` field are valid targets. A [harness agent](../../features/harnesses/index.md) cannot be one: list it in `sub_agents:` instead.
 
 > [!TIP]
 > **See also**

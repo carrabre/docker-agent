@@ -802,6 +802,38 @@ func TestValidateConfig_HarnessAgentsSkipModelValidation(t *testing.T) {
 	assert.False(t, exists)
 }
 
+func TestValidateConfig_HarnessAgentsCannotReceiveHandoffs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		root    latest.AgentConfig
+		wantErr string
+	}{
+		{name: "handoffs", root: latest.AgentConfig{Handoffs: []string{"helper", "coder"}}, wantErr: "agent 'root': handoffs cannot target harness agent 'coder'"},
+		{name: "force_handoff", root: latest.AgentConfig{ForceHandoff: "coder"}, wantErr: "agent 'root': force_handoff cannot target harness agent 'coder'"},
+		{name: "native targets", root: latest.AgentConfig{Handoffs: []string{"helper"}, ForceHandoff: "helper", SubAgents: []string{"coder"}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.root.Name, tt.root.Model = "root", "openai/gpt-4o"
+			err := validateConfig(&latest.Config{Agents: []latest.AgentConfig{
+				tt.root,
+				{Name: "helper", Model: "openai/gpt-4o"},
+				// A model does not help: the loader ignores it on a harness agent.
+				{Name: "coder", Model: "openai/gpt-4o", Harness: &latest.HarnessConfig{Type: "codex"}},
+			}})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestValidateConfig_HarnessValidation(t *testing.T) {
 	t.Parallel()
 

@@ -333,6 +333,9 @@ func validateConfig(cfg *latest.Config) error {
 					return fmt.Errorf("agent '%s': external handoff '%s' resolves to name '%s' which conflicts with a locally-defined agent", agent.Name, handoffRef, name)
 				}
 			}
+			if err := rejectHarnessTarget(cfg, agent.Name, "handoffs", handoffRef); err != nil {
+				return err
+			}
 		}
 
 		if err := validateSkills(fmt.Sprintf("agent '%s'", agent.Name), &agent.Skills); err != nil {
@@ -347,12 +350,21 @@ func validateConfig(cfg *latest.Config) error {
 	return nil
 }
 
+// rejectHarnessTarget refuses a local harness agent as a handoff target: it can
+// start a run, as the entry agent or a sub-agent, but not take one over.
+func rejectHarnessTarget(cfg *latest.Config, agentName, field, ref string) error {
+	if target, ok := cfg.Agents.Lookup(ref); ok && target.Harness != nil {
+		return fmt.Errorf("agent '%s': %s cannot target harness agent '%s'; list it in sub_agents instead", agentName, field, ref)
+	}
+	return nil
+}
+
 // validateForceHandoffs checks every agent's force_handoff reference:
-// the target must exist (or be an external reference), an agent cannot
-// force-hand off to itself, and chains of force_handoff edges between
-// local agents must not form a cycle — a cycle would make the run loop
-// bounce between agents until max_iterations trips, which is never what
-// the user intended.
+// the target must exist (or be an external reference) and not be a harness
+// agent, an agent cannot force-hand off to itself, and chains of
+// force_handoff edges between local agents must not form a cycle — a cycle
+// would make the run loop bounce between agents until max_iterations trips,
+// which is never what the user intended.
 func validateForceHandoffs(cfg *latest.Config, allNames map[string]bool) error {
 	for _, agent := range cfg.Agents {
 		ref := agent.ForceHandoff
@@ -370,6 +382,9 @@ func validateForceHandoffs(cfg *latest.Config, allNames map[string]bool) error {
 			if allNames[name] {
 				return fmt.Errorf("agent '%s': external force_handoff '%s' resolves to name '%s' which conflicts with a locally-defined agent", agent.Name, ref, name)
 			}
+		}
+		if err := rejectHarnessTarget(cfg, agent.Name, "force_handoff", ref); err != nil {
+			return err
 		}
 	}
 
